@@ -1,0 +1,62 @@
+#!/usr/bin/bash
+
+if [ -z "$1" ]; then
+  echo "No file detected. Give file to feed numnum"
+  echo "Usage: $0 <argument>"
+  exit 1
+fi
+
+file=$1
+
+
+
+services=$(cat $file | grep ServiceName | awk -F':' '{print $2}' | sed 's/ //g')
+tickets=$(cat $file | grep Base64EncodedTicket -A 2  | grep 'do' | sed 's/ //g')
+
+
+
+
+# Read tickets and services into arrays
+IFS=$'\n' read -d '' -r -a tickets_array <<< "$tickets"
+IFS=$'\n' read -d '' -r -a services_array <<< "$services"
+
+# Create output directories
+mkdir -p kirbis ccache
+
+# Check if ticket and service counts match
+if [ "${#tickets_array[@]}" -ne "${#services_array[@]}" ]; then
+    echo "❌ Error: Number of tickets and services do not match"
+    exit 1
+fi
+
+for i in "${!tickets_array[@]}"; do
+    service_name="${services_array[$i]}"
+    encoded_ticket="${tickets_array[$i]}"
+
+    # Sanitize service name to use as filename
+    clean_service_name=$(echo "$service_name" | tr -d '\r' | tr '/\\ ' '___')
+
+    kirbi_file="kirbis/${clean_service_name}.kirbi"
+    ccache_file="ccache/${clean_service_name}.ccache"
+
+    # Clean base64 input
+    clean_base64=$(echo "$encoded_ticket" | tr -d '\r\n')
+
+    # Decode to temp file
+    temp_file=$(mktemp)
+    if [ -n "$clean_base64" ] && echo "$clean_base64" | base64 -d > "$temp_file" 2>/dev/null; then
+        mv "$temp_file" "$kirbi_file"
+        echo "✅ Saved .kirbi ticket to $kirbi_file"
+
+        # Convert to ccache
+        if impacket-ticketConverter "$kirbi_file" "$ccache_file" >/dev/null 2>&1; then
+            echo "🔁 Converted to ccache: $ccache_file"
+        else
+            echo "⚠️ Failed to convert $kirbi_file to ccache"
+            rm -f "$ccache_file"
+        fi
+    else
+        echo "⚠️ Failed to decode ticket for $service_name"
+        rm -f "$temp_file"
+    fi
+done
